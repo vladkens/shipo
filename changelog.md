@@ -1,3 +1,13 @@
+## v0.2.3 – 2026-12-04
+
+Command-line tools signed for macOS too, on Linux as on a Mac.
+
+### Features
+
+- Added `shipo sign`, which signs a command-line tool's macOS binary in place with your Developer ID, such as for a Homebrew tarball, with no app config. It never signs ad hoc: without a Developer ID it fails.
+
+**Full Changelog**: https://github.com/vladkens/shipo/compare/v0.2.2...v0.2.3
+
 ## v0.2.2 – 2026-11-18
 
 Updates users can follow and cancel, and macOS apps in more languages than English.
