@@ -161,13 +161,10 @@ fn app(cfg: &Config, bin: &Path) -> io::Result<()> {
   Ok(())
 }
 
-/// Signs each of `files` in place as [sign::binary] does, with the identifier `id`.
+/// Signs `files` in place as [sign::binaries] does, with the identifier `id`.
 fn sign(files: &[PathBuf], id: &str) -> io::Result<()> {
-  for file in files {
-    let signer = sign::binary(file, id).map_err(at(file))?;
-    eprintln!("shipo: {}, signed by {signer}", file.display());
-  }
-
+  let signer = sign::binaries(files, id)?;
+  files.iter().for_each(|f| eprintln!("shipo: {}, signed by {signer}", f.display()));
   Ok(())
 }
 

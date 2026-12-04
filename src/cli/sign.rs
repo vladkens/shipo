@@ -12,7 +12,7 @@ use std::{env, fs, io};
 
 use crate::config::Config;
 use crate::tool::{self, Temp, base64, private, run, run_until};
-use crate::{bad, wrap};
+use crate::{at, bad, wrap};
 
 /// `path`, a bundle or an image, once `finish` signed it, or notarized it too, with what that
 /// gives; removed when it fails, so nothing unsigned is left among a release's files, nor a bundle
@@ -325,18 +325,18 @@ pub fn certificate(dir: &Path, p12: &str, password: &str) -> io::Result<P12> {
 
 // MARK: A bare binary
 
-/// Signs the macOS binary `path` in place by the Developer ID, with the hardened runtime, Apple's
-/// timestamp and the identifier `id`, which its designated requirement names with the team: on a
-/// Mac by the keychain's identity, elsewhere by rcodesign with [CERT]. Never ad hoc nor by another
-/// certificate: what trusts the signature, a keychain item it saved, would trust no later build.
-/// Gives who signed it.
-pub fn binary(path: &Path, id: &str) -> io::Result<String> {
-  crate::macos::minos(&tool::read(path)?)?;
+/// Signs the macOS binaries `files` in place by the Developer ID, with the hardened runtime,
+/// Apple's timestamp and the identifier `id`, which their designated requirement names with the
+/// team: on a Mac by the keychain's identity, elsewhere by rcodesign with [CERT], fetched once.
+/// Never ad hoc nor by another certificate: what trusts the signature, a keychain item a binary
+/// saved, would trust no later build. All are checked before any is signed. Gives who signed them.
+pub fn binaries(files: &[PathBuf], id: &str) -> io::Result<String> {
+  files.iter().try_for_each(|f| crate::macos::minos(&tool::read(f)?).map(drop).map_err(at(f)))?;
   if cfg!(target_os = "macos") {
     let found = developer(&find(true)?);
     let (hash, name) = found.ok_or_else(|| bad("the keychain has no Developer ID Application"))?;
     let args = [codesign_args(&hash, true, None), vec!["--identifier".into(), id.into()]].concat();
-    codesign(path, &args)?;
+    files.iter().try_for_each(|f| codesign(f, &args).map_err(at(f)))?;
     return Ok(name);
   }
 
@@ -347,7 +347,8 @@ pub fn binary(path: &Path, id: &str) -> io::Result<String> {
   // --for-notarization refuses a certificate that isn't a Developer ID.
   let args = [rcodesign_args(true, None), vec!["--binary-identifier".into(), id.into()]].concat();
   let tmp = Temp::new()?;
-  rsign(&rcodesign(&tmp)?, path, Some(&developer_p12(&tmp)?), &args)?;
+  let (exe, p12) = (rcodesign(&tmp)?, developer_p12(&tmp)?);
+  files.iter().try_for_each(|f| rsign(&exe, f, Some(&p12), &args).map_err(at(f)))?;
   Ok("Developer ID".into())
 }
 
@@ -451,20 +452,25 @@ pub(crate) mod tests {
     }
   }
 
-  /// Anything but a Mach-O is refused on any host before a signer is looked for, and left as is.
+  /// Anything but a Mach-O is refused on any host before a signer is looked for, and nothing is
+  /// signed: the Mach-O beside it is left as is too.
   #[test]
-  fn binary_of_macos_only() {
+  fn binaries_of_macos_only() {
     let tmp = Temp::new().unwrap();
-    let exe = tmp.join("hello.exe");
+    let (bin, exe) = (tmp.join("hello"), tmp.join("hello.exe"));
+    let mach = crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])]);
+    fs::write(&bin, &mach).unwrap();
     fs::write(&exe, b"MZ\x90\x00").unwrap();
-    assert_eq!(binary(&exe, "me.hello").unwrap_err().to_string(), "not a 64-bit Mach-O binary");
+    let e = binaries(&[bin.clone(), exe.clone()], "me.hello").unwrap_err().to_string();
+    assert_eq!(e, format!("{}: not a 64-bit Mach-O binary", exe.display()));
+    assert_eq!(fs::read(&bin).unwrap(), mach);
     assert_eq!(fs::read(&exe).unwrap(), b"MZ\x90\x00");
   }
 
   /// Off a Mac, a binary without the certificate's secrets fails before rcodesign is fetched.
   #[cfg(not(target_os = "macos"))]
   #[test]
-  fn binary_needs_certificate() {
+  fn binaries_need_certificate() {
     if CERT.iter().any(|n| env::var_os(n).is_some()) {
       return;
     }
@@ -472,7 +478,7 @@ pub(crate) mod tests {
     let tmp = Temp::new().unwrap();
     let bin = tmp.join("hello");
     fs::write(&bin, crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])])).unwrap();
-    let e = binary(&bin, "me.hello").unwrap_err().to_string();
+    let e = binaries(&[bin], "me.hello").unwrap_err().to_string();
     assert_eq!(e, "set APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD, the Developer ID's");
   }
 
