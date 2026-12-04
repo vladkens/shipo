@@ -57,6 +57,15 @@ enum Command {
     #[arg(long, value_name = "png")]
     icon: Option<PathBuf>,
   },
+  /// binaries signed in place, a CLI's: macOS ones by the Developer ID
+  Sign {
+    /// the binaries
+    #[arg(value_name = "files", required = true)]
+    files: Vec<PathBuf>,
+    /// the signature's identifier, reverse-DNS, which macOS trusts with the team
+    #[arg(long, value_name = "id")]
+    id: String,
+  },
   /// the installers of <dir>/<triple>/<bin>[.exe]
   Release {
     /// the app's Cargo.toml
@@ -130,6 +139,7 @@ fn run(cmd: Command) -> io::Result<()> {
     Command::App { manifest, bin, id, name, icon } => {
       app(&Config::load(&manifest)?.with(Overrides { id, name, icon })?, &bin)
     }
+    Command::Sign { files, id } => sign(&files, &id),
     Command::Release { manifest, dir, tag, key } => {
       release(&Config::load(&manifest)?, &dir, tag.as_deref(), key.as_deref())
     }
@@ -148,6 +158,13 @@ fn app(cfg: &Config, bin: &Path) -> io::Result<()> {
   let (bundle, signer) = macos::app(cfg, bin, None)?;
   eprintln!("shipo: {} {}, signed by {signer}", cfg.name, cfg.version);
   println!("{}", bundle.display());
+  Ok(())
+}
+
+/// Signs `files` in place as [sign::binaries] does, with the identifier `id`.
+fn sign(files: &[PathBuf], id: &str) -> io::Result<()> {
+  let signer = sign::binaries(files, id)?;
+  files.iter().for_each(|f| eprintln!("shipo: {}, signed by {signer}", f.display()));
   Ok(())
 }
 
@@ -451,6 +468,10 @@ mod tests {
         },
       ),
       (
+        "sign a --id me.x b",
+        Command::Sign { files: vec!["a".into(), "b".into()], id: "me.x".into() },
+      ),
+      (
         "release out --manifest app/Cargo.toml",
         Command::Release { manifest: manifest.clone(), dir: "out".into(), tag: None, key: None },
       ),
@@ -523,6 +544,9 @@ mod tests {
       ("release out --name Dev", UnknownArgument, "'--name'"),
       ("feed --url https://x a.zip --icon dev.png", UnknownArgument, "'--icon'"),
       ("keygen --id me.dev", UnknownArgument, "'--id'"),
+      ("sign kc", MissingRequiredArgument, "--id <id>"),
+      ("sign --id me.x", MissingRequiredArgument, "<files>..."),
+      ("sign kc --id me.x --tag v1", UnknownArgument, "'--tag'"),
       ("release", MissingRequiredArgument, "<dir>"),
       ("release a b", UnknownArgument, "'b'"),
       ("feed a.zip", MissingRequiredArgument, "--url <base>"),

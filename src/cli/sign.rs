@@ -1,7 +1,8 @@
 // Copyright (c) vladkens | MIT License | https://github.com/vladkens/shipo
-//! Signing and notarization of the macOS app and its DMG: on a Mac by `codesign` with the
-//! keychain's identity, made when it must be; elsewhere by rcodesign, fetched pinned, with the
-//! Developer ID's `.p12` from the release job's secrets; and Apple's notary service.
+//! Signing and notarization of the macOS app and its DMG, and the signing of a bare binary: on a
+//! Mac by `codesign` with the keychain's identity, made when it must be; elsewhere by rcodesign,
+//! fetched pinned, with the Developer ID's `.p12` from the release job's secrets; and Apple's
+//! notary service.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::{env, fs, io};
 
 use crate::config::Config;
 use crate::tool::{self, Temp, base64, private, run, run_until};
-use crate::{bad, wrap};
+use crate::{at, bad, wrap};
 
 /// `path`, a bundle or an image, once `finish` signed it, or notarized it too, with what that
 /// gives; removed when it fails, so nothing unsigned is left among a release's files, nor a bundle
@@ -33,16 +34,6 @@ pub fn kept<T>(
 
 /// What signs the app on a Mac, as [choose] says, "<Name> Local Signing" made when it must be.
 pub fn identity(cfg: &Config, tag: Option<&str>) -> io::Result<Identity> {
-  let find = |valid: bool| -> io::Result<String> {
-    let mut cmd = Command::new("security");
-    cmd.arg("find-identity");
-    if valid {
-      cmd.arg("-v");
-    }
-
-    Ok(String::from_utf8_lossy(&run(cmd.args(["-p", "codesigning"]))?).into_owned())
-  };
-
   let local = local(&cfg.name);
   let id = choose(&find(true)?, &find(false)?, &local, tag)?;
   if id.make {
@@ -55,6 +46,24 @@ pub fn identity(cfg: &Config, tag: Option<&str>) -> io::Result<Identity> {
   }
 
   Ok(id)
+}
+
+/// `security find-identity -p codesigning`'s output: with `valid`, of the valid identities alone.
+fn find(valid: bool) -> io::Result<String> {
+  let mut cmd = Command::new("security");
+  cmd.arg("find-identity");
+  if valid {
+    cmd.arg("-v");
+  }
+
+  Ok(String::from_utf8_lossy(&run(cmd.args(["-p", "codesigning"]))?).into_owned())
+}
+
+/// The first Developer ID of [find]'s output `out`, its hash and its name: two of one name, a
+/// renewal, are ambiguous by name.
+fn developer(out: &str) -> Option<(String, String)> {
+  let ln = out.lines().find(|ln| ln.contains("\"Developer ID Application:"))?;
+  Some((ln.split_whitespace().nth(1)?.into(), ln.split('"').nth(1)?.into()))
 }
 
 /// The self-signed identity's name of the app `name`, which an older dev build's update needs.
@@ -75,25 +84,12 @@ pub struct Identity {
   make: bool,
 }
 
-/// What signs the app, of `security find-identity -p codesigning`'s outputs, `valid` with `-v` and
-/// `all` without: the first Developer ID, by its hash (two of one name, a renewal, are ambiguous by
-/// name); else `local`, the self-signed identity, by its name, which a release (a `tag`) refuses.
+/// What signs the app, of [find]'s outputs, `valid` with `-v` and `all` without: the [developer],
+/// else `local`, the self-signed identity, by its name, which a release (a `tag`) refuses.
 /// The local one's designated requirement names the bundle id and the certificate, not the code's
 /// hash, so the grants macOS keeps survive rebuilds.
 fn choose(valid: &str, all: &str, local: &str, tag: Option<&str>) -> io::Result<Identity> {
-  let quoted = |out: &str| -> Vec<(String, String)> {
-    let lines = out.lines().filter_map(|ln| {
-      let hash = ln.split_whitespace().nth(1)?;
-      let name = ln.split('"').nth(1)?;
-      Some((hash.to_string(), name.to_string()))
-    });
-
-    lines.collect()
-  };
-
-  let developer =
-    quoted(valid).into_iter().find(|(_, n)| n.starts_with("Developer ID Application:"));
-  if let Some((id, name)) = developer {
+  if let Some((id, name)) = developer(valid) {
     return Ok(Identity { id, name, developer: true, make: false });
   }
 
@@ -103,7 +99,7 @@ fn choose(valid: &str, all: &str, local: &str, tag: Option<&str>) -> io::Result<
     )));
   }
 
-  let make = !quoted(all).iter().any(|(_, n)| n == local);
+  let make = !all.lines().any(|ln| ln.split('"').nth(1) == Some(local));
   Ok(Identity { id: local.into(), name: local.into(), developer: false, make })
 }
 
@@ -327,6 +323,35 @@ pub fn certificate(dir: &Path, p12: &str, password: &str) -> io::Result<P12> {
   Ok(P12 { file, password })
 }
 
+// MARK: A bare binary
+
+/// Signs the macOS binaries `files` in place by the Developer ID, with the hardened runtime,
+/// Apple's timestamp and the identifier `id`, which their designated requirement names with the
+/// team: on a Mac by the keychain's identity, elsewhere by rcodesign with [CERT], fetched once.
+/// Never ad hoc nor by another certificate: what trusts the signature, a keychain item a binary
+/// saved, would trust no later build. All are checked before any is signed. Gives who signed them.
+pub fn binaries(files: &[PathBuf], id: &str) -> io::Result<String> {
+  files.iter().try_for_each(|f| crate::macos::minos(&tool::read(f)?).map(drop).map_err(at(f)))?;
+  if cfg!(target_os = "macos") {
+    let found = developer(&find(true)?);
+    let (hash, name) = found.ok_or_else(|| bad("the keychain has no Developer ID Application"))?;
+    let args = [codesign_args(&hash, true, None), vec!["--identifier".into(), id.into()]].concat();
+    files.iter().try_for_each(|f| codesign(f, &args).map_err(at(f)))?;
+    return Ok(name);
+  }
+
+  if !secrets(&CERT, None)? {
+    return Err(bad(format!("set {} and {}, the Developer ID's", CERT[0], CERT[1])));
+  }
+
+  // --for-notarization refuses a certificate that isn't a Developer ID.
+  let args = [rcodesign_args(true, None), vec!["--binary-identifier".into(), id.into()]].concat();
+  let tmp = Temp::new()?;
+  let (exe, p12) = (rcodesign(&tmp)?, developer_p12(&tmp)?);
+  files.iter().try_for_each(|f| rsign(&exe, f, Some(&p12), &args).map_err(at(f)))?;
+  Ok("Developer ID".into())
+}
+
 // MARK: Notarization
 
 /// The secrets of the App Store Connect API key that notarizes: the `.p8`, its id and the issuer.
@@ -425,6 +450,36 @@ pub(crate) mod tests {
     for (got, want) in cases {
       assert_eq!(args(got), want);
     }
+  }
+
+  /// Anything but a Mach-O is refused on any host before a signer is looked for, and nothing is
+  /// signed: the Mach-O beside it is left as is too.
+  #[test]
+  fn binaries_of_macos_only() {
+    let tmp = Temp::new().unwrap();
+    let (bin, exe) = (tmp.join("hello"), tmp.join("hello.exe"));
+    let mach = crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])]);
+    fs::write(&bin, &mach).unwrap();
+    fs::write(&exe, b"MZ\x90\x00").unwrap();
+    let e = binaries(&[bin.clone(), exe.clone()], "me.hello").unwrap_err().to_string();
+    assert_eq!(e, format!("{}: not a 64-bit Mach-O binary", exe.display()));
+    assert_eq!(fs::read(&bin).unwrap(), mach);
+    assert_eq!(fs::read(&exe).unwrap(), b"MZ\x90\x00");
+  }
+
+  /// Off a Mac, a binary without the certificate's secrets fails before rcodesign is fetched.
+  #[cfg(not(target_os = "macos"))]
+  #[test]
+  fn binaries_need_certificate() {
+    if CERT.iter().any(|n| env::var_os(n).is_some()) {
+      return;
+    }
+
+    let tmp = Temp::new().unwrap();
+    let bin = tmp.join("hello");
+    fs::write(&bin, crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])])).unwrap();
+    let e = binaries(&[bin], "me.hello").unwrap_err().to_string();
+    assert_eq!(e, "set APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD, the Developer ID's");
   }
 
   #[test]

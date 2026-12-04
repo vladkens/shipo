@@ -105,7 +105,7 @@ fn strings(cfg: &Config, info: &Plist) -> io::Result<Vec<(String, Vec<u8>)>> {
 /// for macOS, else its `LC_VERSION_MIN_MACOSX`'s version (xnu's `loader.h`). A universal binary
 /// needs the lowest of its 64-bit slices': a Mac runs only the slice of its own arch, and Apple
 /// silicon, whose slice asks macOS 11 at least, comes with that.
-fn minos(data: &[u8]) -> io::Result<String> {
+pub fn minos(data: &[u8]) -> io::Result<String> {
   let version = match data.get(..4) {
     Some([0xCA, 0xFE, 0xBA, wide @ (0xBE | 0xBF)]) => {
       let wide = *wide == 0xBF;
@@ -548,7 +548,7 @@ en = {}
   }
 
   /// A thin 64-bit Mach-O of the load commands `cmds`, each `(cmd, its words after cmdsize)`.
-  fn macho(cmds: &[(u32, &[u32])]) -> Vec<u8> {
+  pub fn macho(cmds: &[(u32, &[u32])]) -> Vec<u8> {
     let body: Vec<u8> = cmds
       .iter()
       .flat_map(|(cmd, words)| {
