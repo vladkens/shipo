@@ -205,6 +205,8 @@ shipo app --bin target/release/hello # the signed Hello.app alone, to try it on 
 
 `shipo app` also takes `--id`, `--name` and `--icon` in place of the config's, for a dev build beside the installed app, such as `Hello Dev.app`.
 
+A CLI ships its bare binary, in a tarball for Homebrew say, and needs no config: `shipo sign hello --id com.example.hello` signs a macOS binary in place by the Developer ID, with the hardened runtime and the identifier `--id`. On a Mac the keychain's Developer ID signs, elsewhere the `APPLE_CERTIFICATE` secrets below; without one it fails, never signing ad hoc.
+
 Ship one OS only? Put only its build in `dist/`: shipo packs what it finds.
 
 It writes the installers into `dist/`, and with `--tag` the signed feed, `update.txt`:
