@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "shipo"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "block2",
  "clap",
