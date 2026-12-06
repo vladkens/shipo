@@ -1,3 +1,13 @@
+## v0.2.4 – 2026-12-06
+
+Command-line tools signed with their entitlements.
+
+### Features
+
+- Added `--entitlements` to `shipo sign`, to sign a command-line tool with an entitlements plist, such as macOS 26's Enhanced Security.
+
+**Full Changelog**: https://github.com/vladkens/shipo/compare/v0.2.3...v0.2.4
+
 ## v0.2.3 – 2026-12-04
 
 Command-line tools signed for macOS too, on Linux as on a Mac.
