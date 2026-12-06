@@ -326,17 +326,18 @@ pub fn certificate(dir: &Path, p12: &str, password: &str) -> io::Result<P12> {
 // MARK: A bare binary
 
 /// Signs the macOS binaries `files` in place by the Developer ID, with the hardened runtime,
-/// Apple's timestamp and the identifier `id`, which their designated requirement names with the
-/// team: on a Mac by the keychain's identity, elsewhere by rcodesign with [CERT], fetched once.
-/// Never ad hoc nor by another certificate: what trusts the signature, a keychain item a binary
-/// saved, would trust no later build. All are checked before any is signed. Gives who signed them.
-pub fn binaries(files: &[PathBuf], id: &str) -> io::Result<String> {
+/// Apple's timestamp, `entitlements` and the identifier `id`, which their designated requirement
+/// names with the team: on a Mac by the keychain's identity, elsewhere by rcodesign with [CERT],
+/// fetched once. Never ad hoc nor by another certificate: what trusts the signature, a keychain
+/// item a binary saved, would trust no later build. All are checked before any is signed. Gives who
+/// signed them.
+pub fn binaries(files: &[PathBuf], id: &str, entitlements: Option<&Path>) -> io::Result<String> {
   files.iter().try_for_each(|f| crate::macos::minos(&tool::read(f)?).map(drop).map_err(at(f)))?;
   if cfg!(target_os = "macos") {
     let found = developer(&find(true)?);
     let (hash, name) = found.ok_or_else(|| bad("the keychain has no Developer ID Application"))?;
-    let args = [codesign_args(&hash, true, None), vec!["--identifier".into(), id.into()]].concat();
-    files.iter().try_for_each(|f| codesign(f, &args).map_err(at(f)))?;
+    let args = [codesign_args(&hash, true, entitlements), vec!["--identifier".into(), id.into()]];
+    files.iter().try_for_each(|f| codesign(f, &args.concat()).map_err(at(f)))?;
     return Ok(name);
   }
 
@@ -345,10 +346,10 @@ pub fn binaries(files: &[PathBuf], id: &str) -> io::Result<String> {
   }
 
   // --for-notarization refuses a certificate that isn't a Developer ID.
-  let args = [rcodesign_args(true, None), vec!["--binary-identifier".into(), id.into()]].concat();
+  let args = [rcodesign_args(true, entitlements), vec!["--binary-identifier".into(), id.into()]];
   let tmp = Temp::new()?;
   let (exe, p12) = (rcodesign(&tmp)?, developer_p12(&tmp)?);
-  files.iter().try_for_each(|f| rsign(&exe, f, Some(&p12), &args).map_err(at(f)))?;
+  files.iter().try_for_each(|f| rsign(&exe, f, Some(&p12), &args.concat()).map_err(at(f)))?;
   Ok("Developer ID".into())
 }
 
@@ -461,7 +462,7 @@ pub(crate) mod tests {
     let mach = crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])]);
     fs::write(&bin, &mach).unwrap();
     fs::write(&exe, b"MZ\x90\x00").unwrap();
-    let e = binaries(&[bin.clone(), exe.clone()], "me.hello").unwrap_err().to_string();
+    let e = binaries(&[bin.clone(), exe.clone()], "me.hello", None).unwrap_err().to_string();
     assert_eq!(e, format!("{}: not a 64-bit Mach-O binary", exe.display()));
     assert_eq!(fs::read(&bin).unwrap(), mach);
     assert_eq!(fs::read(&exe).unwrap(), b"MZ\x90\x00");
@@ -478,7 +479,7 @@ pub(crate) mod tests {
     let tmp = Temp::new().unwrap();
     let bin = tmp.join("hello");
     fs::write(&bin, crate::macos::tests::macho(&[(0x32, &[1, 0x0E_00_00, 0, 0])])).unwrap();
-    let e = binaries(&[bin], "me.hello").unwrap_err().to_string();
+    let e = binaries(&[bin], "me.hello", None).unwrap_err().to_string();
     assert_eq!(e, "set APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD, the Developer ID's");
   }
 
