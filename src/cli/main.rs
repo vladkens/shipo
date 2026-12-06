@@ -65,6 +65,9 @@ enum Command {
     /// the signature's identifier, reverse-DNS, which macOS trusts with the team
     #[arg(long, value_name = "id")]
     id: String,
+    /// the entitlements' plist, signed into each binary
+    #[arg(long, value_name = "file")]
+    entitlements: Option<PathBuf>,
   },
   /// the installers of <dir>/<triple>/<bin>[.exe]
   Release {
@@ -139,7 +142,7 @@ fn run(cmd: Command) -> io::Result<()> {
     Command::App { manifest, bin, id, name, icon } => {
       app(&Config::load(&manifest)?.with(Overrides { id, name, icon })?, &bin)
     }
-    Command::Sign { files, id } => sign(&files, &id),
+    Command::Sign { files, id, entitlements } => sign(&files, &id, entitlements.as_deref()),
     Command::Release { manifest, dir, tag, key } => {
       release(&Config::load(&manifest)?, &dir, tag.as_deref(), key.as_deref())
     }
@@ -162,8 +165,8 @@ fn app(cfg: &Config, bin: &Path) -> io::Result<()> {
 }
 
 /// Signs `files` in place as [sign::binaries] does, with the identifier `id`.
-fn sign(files: &[PathBuf], id: &str) -> io::Result<()> {
-  let signer = sign::binaries(files, id)?;
+fn sign(files: &[PathBuf], id: &str, entitlements: Option<&Path>) -> io::Result<()> {
+  let signer = sign::binaries(files, id, entitlements)?;
   files.iter().for_each(|f| eprintln!("shipo: {}, signed by {signer}", f.display()));
   Ok(())
 }
@@ -469,7 +472,19 @@ mod tests {
       ),
       (
         "sign a --id me.x b",
-        Command::Sign { files: vec!["a".into(), "b".into()], id: "me.x".into() },
+        Command::Sign {
+          files: vec!["a".into(), "b".into()],
+          id: "me.x".into(),
+          entitlements: None,
+        },
+      ),
+      (
+        "sign a --id me.x --entitlements a.plist",
+        Command::Sign {
+          files: vec!["a".into()],
+          id: "me.x".into(),
+          entitlements: Some("a.plist".into()),
+        },
       ),
       (
         "release out --manifest app/Cargo.toml",
