@@ -39,7 +39,7 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 /// Runs `cmd` to its end, its stdin null and without [SECRETS], and gives its stdout; an error
 /// names the program and holds what it wrote to stderr.
 pub fn run(cmd: &mut Command) -> io::Result<Vec<u8>> {
-  let out = quiet(cmd).output().map_err(|e| spawn_error(cmd, e))?;
+  let out = unbusy(|| quiet(cmd).output()).map_err(|e| spawn_error(cmd, e))?;
   match out.status.success() {
     true => Ok(out.stdout),
     false => Err(failed(cmd, &out.status.to_string(), &out.stderr)),
@@ -49,7 +49,7 @@ pub fn run(cmd: &mut Command) -> io::Result<Vec<u8>> {
 /// [run] that kills `cmd` after `limit`: a keychain prompt nobody answers stops `codesign`.
 pub fn run_until(cmd: &mut Command, limit: Duration) -> io::Result<Vec<u8>> {
   let cmd = quiet(cmd).stdout(Stdio::piped()).stderr(Stdio::piped());
-  let mut child = cmd.spawn().map_err(|e| spawn_error(cmd, e))?;
+  let mut child = unbusy(|| cmd.spawn()).map_err(|e| spawn_error(cmd, e))?;
   // Read apart, so a full pipe never blocks the program.
   let (out, err) = (child.stdout.take().map(drain), child.stderr.take().map(drain));
   let end = Instant::now() + limit;
@@ -95,6 +95,21 @@ fn drain(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> 
 /// The program's name in `cmd`, for errors.
 fn program(cmd: &Command) -> String {
   cmd.get_program().to_string_lossy().into_owned()
+}
+
+/// `start` tried again for up to a second while the program is busy: one just written can't run
+/// while a child that another thread is starting holds it open for writing, until that child execs
+/// (`ETXTBSY`; 8% of the runs on Linux with one more thread starting processes).
+fn unbusy<T>(mut start: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+  let end = Instant::now() + Duration::from_secs(1);
+  loop {
+    match start() {
+      Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+        thread::sleep(Duration::from_millis(10));
+      }
+      x => return x,
+    }
+  }
 }
 
 fn spawn_error(cmd: &Command, e: io::Error) -> io::Error {
@@ -719,6 +734,25 @@ mod tests {
     env.env("APPLE_CERTIFICATE", "c").env("SHIPO_UPDATE_KEY", "k").env("SHIPO_P12_PASSWORD", "p");
     assert_eq!(run(&mut env).unwrap(), b"none none p\n");
     assert_eq!(run_until(&mut env, long).unwrap(), b"none none p\n");
+  }
+
+  #[test]
+  fn unbusied() {
+    let mut tries = 0;
+    let busy = || io::Error::from(io::ErrorKind::ExecutableFileBusy);
+    let x = unbusy(|| {
+      tries += 1;
+      if tries < 3 { Err(busy()) } else { Ok(tries) }
+    });
+    assert_eq!(x.unwrap(), 3);
+
+    // Any other error ends it at once.
+    let mut tries = 0;
+    let x: io::Result<()> = unbusy(|| {
+      tries += 1;
+      Err(io::Error::from(io::ErrorKind::NotFound))
+    });
+    assert!(x.is_err() && tries == 1);
   }
 
   #[test]
