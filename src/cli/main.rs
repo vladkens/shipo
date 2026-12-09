@@ -68,6 +68,9 @@ enum Command {
     /// the entitlements' plist, signed into each binary
     #[arg(long, value_name = "file")]
     entitlements: Option<PathBuf>,
+    /// without Apple's timestamp, which only notarization needs: a local build, offline, on a Mac
+    #[arg(long)]
+    no_timestamp: bool,
   },
   /// the installers of <dir>/<triple>/<bin>[.exe]
   Release {
@@ -142,7 +145,9 @@ fn run(cmd: Command) -> io::Result<()> {
     Command::App { manifest, bin, id, name, icon } => {
       app(&Config::load(&manifest)?.with(Overrides { id, name, icon })?, &bin)
     }
-    Command::Sign { files, id, entitlements } => sign(&files, &id, entitlements.as_deref()),
+    Command::Sign { files, id, entitlements, no_timestamp } => {
+      sign(&files, &id, entitlements.as_deref(), !no_timestamp)
+    }
     Command::Release { manifest, dir, tag, key } => {
       release(&Config::load(&manifest)?, &dir, tag.as_deref(), key.as_deref())
     }
@@ -164,9 +169,14 @@ fn app(cfg: &Config, bin: &Path) -> io::Result<()> {
   Ok(())
 }
 
-/// Signs `files` in place as [sign::binaries] does, with the identifier `id`.
-fn sign(files: &[PathBuf], id: &str, entitlements: Option<&Path>) -> io::Result<()> {
-  let signer = sign::binaries(files, id, entitlements)?;
+/// Signs `files` in place as [sign::binaries] does, with the identifier `id`; without Apple's
+/// timestamp, unless `stamp`, on a Mac only.
+fn sign(files: &[PathBuf], id: &str, entitlements: Option<&Path>, stamp: bool) -> io::Result<()> {
+  if !stamp && !cfg!(target_os = "macos") {
+    return Err(bad("--no-timestamp signs on a Mac only, by the keychain's Developer ID"));
+  }
+
+  let signer = sign::binaries(files, id, entitlements, stamp)?;
   files.iter().for_each(|f| eprintln!("shipo: {}, signed by {signer}", f.display()));
   Ok(())
 }
@@ -476,14 +486,16 @@ mod tests {
           files: vec!["a".into(), "b".into()],
           id: "me.x".into(),
           entitlements: None,
+          no_timestamp: false,
         },
       ),
       (
-        "sign a --id me.x --entitlements a.plist",
+        "sign a --id me.x --entitlements a.plist --no-timestamp",
         Command::Sign {
           files: vec!["a".into()],
           id: "me.x".into(),
           entitlements: Some("a.plist".into()),
+          no_timestamp: true,
         },
       ),
       (
@@ -537,6 +549,14 @@ mod tests {
     let line = ["shipo", "app", "--bin", "x", "--name", "Wavo Dev"].map(OsString::from);
     let Ok(Command::App { name, .. }) = parse(line) else { panic!() };
     assert_eq!(name.as_deref(), Some("Wavo Dev"));
+  }
+
+  /// Off a Mac, a signature without Apple's timestamp is refused before any file is read.
+  #[cfg(not(target_os = "macos"))]
+  #[test]
+  fn no_timestamp_on_mac_only() {
+    let e = sign(&["hello".into()], "me.hello", None, false).unwrap_err().to_string();
+    assert_eq!(e, "--no-timestamp signs on a Mac only, by the keychain's Developer ID");
   }
 
   #[test]
