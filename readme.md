@@ -205,7 +205,7 @@ shipo app --bin target/release/hello # the signed Hello.app alone, to try it on 
 
 `shipo app` also takes `--id`, `--name` and `--icon` in place of the config's, for a dev build beside the installed app, such as `Hello Dev.app`.
 
-A CLI ships its bare binary, in a tarball for Homebrew say, and needs no config: `shipo sign hello --id com.example.hello` signs a macOS binary in place by the Developer ID, with the hardened runtime, the identifier `--id` and, with `--entitlements <plist>`, its entitlements. On a Mac the keychain's Developer ID signs, elsewhere the `APPLE_CERTIFICATE` secrets below; without one it fails, never signing ad hoc.
+A CLI ships its bare binary, in a tarball for Homebrew say, and needs no config: `shipo sign hello --id com.example.hello` signs a macOS binary in place by the Developer ID, with the hardened runtime, the identifier `--id` and, with `--entitlements <plist>`, its entitlements. On a Mac the keychain's Developer ID signs, elsewhere the `APPLE_CERTIFICATE` secrets below; without one it fails, never signing ad hoc. A build that stays on your Mac takes `--no-timestamp`: it signs offline, without Apple's timestamp, which only notarization needs.
 
 Ship one OS only? Put only its build in `dist/`: shipo packs what it finds.
 
@@ -336,11 +336,11 @@ Crates: `cargo tree` of an app with only the updater, on 2026-10-30; for Tauri, 
 
 ## 🤖 How it's made
 
-shipo is built with AI agents following [agents.md](agents.md): I choose what to build, review the changes and test them on real machines. Before agents, I wrote software by hand for years ([macmon](https://github.com/vladkens/macmon), [twscrape](https://github.com/vladkens/twscrape), [ecloop](https://github.com/vladkens/ecloop)). Releases are rare on purpose: I'd rather test and polish a set of changes than ship each one as it lands, and I try not to break your config or data; when something has to break, [changelog.md](changelog.md) says so.
+shipo is built with AI agents following [AGENTS.md](AGENTS.md): I choose what to build, review the changes and test them on real machines. Before agents, I wrote software by hand for years ([macmon](https://github.com/vladkens/macmon), [twscrape](https://github.com/vladkens/twscrape), [ecloop](https://github.com/vladkens/ecloop)). Releases are rare on purpose: I'd rather test and polish a set of changes than ship each one as it lands, and I try not to break your config or data; when something has to break, [changelog.md](changelog.md) says so.
 
 ## 🤝 Contributing
 
-Pull requests are welcome, including ones made with agents: point yours at [agents.md](agents.md).
+Pull requests are welcome, including ones made with agents: point yours at [AGENTS.md](AGENTS.md).
 
 ## 📝 License
 
