@@ -842,7 +842,7 @@ en = {}
       assert_eq!(mode(contents.join("Resources/notes.txt")), 0);
     }
 
-    let own = tmp.join("Contents/Info.plist");
+    let own = tmp.join("Contents").join("Info.plist");
     fs::write(&own, "x").unwrap();
     let e = bundle(&cfg, &bin).unwrap_err().to_string();
     assert_eq!(e, format!("macos.contents: {}: the bundle has its own", own.display()));
