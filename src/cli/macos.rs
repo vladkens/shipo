@@ -14,7 +14,7 @@ use toml::value::{Datetime, Offset};
 use crate::config::Config;
 use crate::image::{ICNS, Image, icns, icons};
 use crate::tool::get;
-use crate::{at, bad, sign, tool};
+use crate::{at, bad, sign, tool, wrap};
 
 // MARK: Info.plist
 
@@ -192,9 +192,9 @@ fn truncated() -> io::Error {
 // MARK: Bundle
 
 /// `<target>/<Name>.app` of the binary `bin`, signed with the hardened runtime and
-/// `macos.entitlements` as [sign::kept] keeps it: on a Mac by the keychain's identity, elsewhere by
-/// rcodesign with `APPLE_CERTIFICATE`, else ad hoc, which a release (a `tag`) refuses. Gives the
-/// bundle and who signed it.
+/// `macos.entitlements` as [sign::kept] keeps it, the [nested] bundles before it: on a Mac by the
+/// keychain's identity, elsewhere by rcodesign with `APPLE_CERTIFICATE`, else ad hoc, which a
+/// release (a `tag`) refuses. Gives the bundle and who signed it.
 pub fn app(cfg: &Config, bin: &Path, tag: Option<&str>) -> io::Result<(PathBuf, String)> {
   let entitlements = cfg.macos.entitlements.as_deref();
   if let Some(path) = entitlements {
@@ -205,10 +205,14 @@ pub fn app(cfg: &Config, bin: &Path, tag: Option<&str>) -> io::Result<(PathBuf, 
   sign::kept(bundle(cfg, bin)?, |bundle| match cfg!(target_os = "macos") {
     true => {
       let id = sign::identity(cfg, tag)?;
+      for app in nested(bundle)? {
+        sign::codesign(&app, &sign::codesign_args(&id.id, id.developer, None))?;
+      }
+
       sign::codesign(bundle, &sign::codesign_args(&id.id, id.developer, entitlements))?;
       Ok(id.name)
     }
-    false => sign::sign_elsewhere(cfg, bundle, signed, entitlements),
+    false => sign::sign_elsewhere(cfg, bundle, &nested(bundle)?, signed, entitlements),
   })
 }
 
@@ -261,7 +265,58 @@ pub fn bundle(cfg: &Config, bin: &Path) -> io::Result<PathBuf> {
     fs::write(dir.join("InfoPlist.strings"), data)?;
   }
 
+  if let Some(dir) = &cfg.macos.contents {
+    let from = bin.parent().unwrap_or(Path::new("")).join(dir);
+    add(&from, &contents).map_err(|e| wrap(&e, format!("macos.contents: {e}")))?;
+  }
+
   Ok(bundle)
+}
+
+/// Copies the files of the folder `from` into `to`, none over one there; a Mach-O is 0755, as the
+/// app's own binary.
+fn add(from: &Path, to: &Path) -> io::Result<()> {
+  for entry in fs::read_dir(from).map_err(at(from))? {
+    let (path, to) = {
+      let entry = entry?;
+      (entry.path(), to.join(entry.file_name()))
+    };
+
+    if path.is_dir() {
+      fs::create_dir_all(&to)?;
+      add(&path, &to)?;
+      continue;
+    }
+
+    if to.exists() {
+      return Err(bad(format!("{}: the bundle has its own", path.display())));
+    }
+
+    let data = tool::read(&path)?;
+    fs::write(&to, &data)?;
+    if minos(&data).is_ok() {
+      tool::set_mode(&to, 0o755)?;
+    }
+  }
+
+  Ok(())
+}
+
+/// The `.app` bundles inside `dir`, at any depth, an inner one before the one that holds it: a
+/// signature seals the ones inside.
+pub fn nested(dir: &Path) -> io::Result<Vec<PathBuf>> {
+  let mut out = vec![];
+  for entry in fs::read_dir(dir)? {
+    let path = entry?.path();
+    if path.is_dir() {
+      out.extend(nested(&path)?);
+      if path.extension().is_some_and(|e| e == "app") {
+        out.push(path);
+      }
+    }
+  }
+
+  Ok(out)
 }
 
 // MARK: Property lists
@@ -736,6 +791,61 @@ en = {}
     .unwrap();
     let e = bundle(&config(&tmp, "").with(over("small.png")).unwrap(), &bin).unwrap_err();
     assert_eq!(e.to_string(), "the icon is 512×512, smaller than 1024 px");
+  }
+
+  /// `macos.contents` beside the binary, with a helper app, one more in it and a text file.
+  pub fn with_contents(cfg: &mut Config, bin: &Path, helper: &[u8]) {
+    let dir = bin.with_file_name("Contents");
+    for (app, name) in [("Library/In put.app", "input"), ("Library/In put.app/Contents/B.app", "b")]
+    {
+      let contents = dir.join(app).join("Contents");
+      fs::create_dir_all(contents.join("MacOS")).unwrap();
+      fs::write(contents.join("MacOS").join(name), helper).unwrap();
+      let id = format!("com.example.hello.{name}");
+      let info = dict([
+        ("CFBundleExecutable", name.into()),
+        ("CFBundleIdentifier", id.into()),
+        ("CFBundlePackageType", "APPL".into()),
+      ]);
+      fs::write(contents.join("Info.plist"), xml(&info).unwrap()).unwrap();
+    }
+
+    fs::create_dir_all(dir.join("Resources")).unwrap();
+    fs::write(dir.join("Resources/notes.txt"), "notes").unwrap();
+    cfg.macos.contents = Some("Contents".into());
+  }
+
+  /// `macos.contents` goes into the bundle, its Mach-O files executable whatever their mode; a
+  /// file the bundle has and a missing folder are errors.
+  #[test]
+  fn bundle_contents() {
+    let tmp = Temp::new().unwrap();
+    let mut cfg = test_app(&tmp);
+    let bin = tmp.join("hello");
+    let exe = macho(&[(0x32, &[1, 0x0B_00_00, 0, 0])]);
+    fs::write(&bin, &exe).unwrap();
+    with_contents(&mut cfg, &bin, &exe);
+
+    let contents = bundle(&cfg, &bin).unwrap().join("Contents");
+    assert_eq!(fs::read(contents.join("Resources/notes.txt")).unwrap(), b"notes");
+    assert!(contents.join("Resources/Hello.icns").is_file());
+    let outer = contents.join("Library/In put.app");
+    assert_eq!(nested(&contents).unwrap(), [outer.join("Contents/B.app"), outer.clone()]);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o111;
+      assert_eq!(mode(outer.join("Contents/MacOS/input")), 0o111);
+      assert_eq!(mode(contents.join("Resources/notes.txt")), 0);
+    }
+
+    let own = tmp.join("Contents/Info.plist");
+    fs::write(&own, "x").unwrap();
+    let e = bundle(&cfg, &bin).unwrap_err().to_string();
+    assert_eq!(e, format!("macos.contents: {}: the bundle has its own", own.display()));
+    cfg.macos.contents = Some("none".into());
+    let e = bundle(&cfg, &bin).unwrap_err().to_string();
+    assert!(e.starts_with(&format!("macos.contents: {}: ", tmp.join("none").display())), "{e}");
   }
 
   /// Each language's strings in its `.lproj`, a plist `plutil` takes; `--name` drops the
