@@ -14,7 +14,7 @@ use toml::value::{Datetime, Offset};
 use crate::config::Config;
 use crate::image::{ICNS, Image, icns, icons};
 use crate::tool::get;
-use crate::{at, bad, sign, tool, wrap};
+use crate::{at, bad, hfs, sign, tool, wrap};
 
 // MARK: Info.plist
 
@@ -234,9 +234,9 @@ fn allowed(path: &Path) -> io::Result<()> {
   }
 }
 
-/// `<target>/<Name>.app` of the binary `bin`, unsigned, in place of one there: the binary
-/// (0755, whatever its mode: GitHub's artifacts lose it), the `.icns`, `PkgInfo`, the Info.plist
-/// and its translations. All is made before the old bundle goes.
+/// `<target>/<Name>.app` of the binary `bin`, unsigned, in place of one there: the binary, the
+/// `.icns`, `PkgInfo`, the Info.plist and its translations, then `macos.contents`; the programs
+/// 0755, whatever their mode: GitHub's artifacts lose it. All is made before the old bundle goes.
 pub fn bundle(cfg: &Config, bin: &Path) -> io::Result<PathBuf> {
   let exe = tool::read(bin)?;
   let info = info(cfg, &minos(&exe).map_err(at(bin))?)?;
@@ -244,62 +244,63 @@ pub fn bundle(cfg: &Config, bin: &Path) -> io::Result<PathBuf> {
   let sizes: Vec<usize> = ICNS.iter().map(|&(_, n)| n).collect();
   let icon = icns(&icons(&Image::read(&cfg.icon)?, &sizes, false)?)?;
 
+  // The files by their paths in Contents.
+  let resources = Path::new("Resources");
+  let mut files = vec![
+    (Path::new("MacOS").join(&cfg.bin), exe),
+    (resources.join(format!("{}.icns", cfg.name)), icon),
+    ("PkgInfo".into(), b"APPL????".into()),
+    ("Info.plist".into(), plist),
+  ];
+  let lproj = |lang| resources.join(format!("{lang}.lproj/InfoPlist.strings"));
+  files.extend(strings.into_iter().map(|(lang, data)| (lproj(lang), data)));
+  if let Some(dir) = &cfg.macos.contents {
+    let from = bin.with_file_name("").join(dir);
+    // A Mac's disk takes names of another case for the same file.
+    let name = |path: &Path| path.to_string_lossy().to_lowercase();
+    let own: Vec<_> = files.iter().map(|(path, _)| name(path)).collect();
+    let more = tree(&from, Path::new("")).map_err(|e| wrap(&e, format!("macos.contents: {e}")))?;
+    if let Some((path, _)) = more.iter().find(|(path, _)| own.contains(&name(path))) {
+      let path = from.join(path);
+      return Err(bad(format!("macos.contents: {}: the bundle has its own", path.display())));
+    }
+
+    files.extend(more);
+  }
+
   let bundle = cfg.target.join(format!("{}.app", cfg.name));
   match fs::remove_dir_all(&bundle) {
     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
     _ => {}
   }
 
-  let contents = bundle.join("Contents");
-  fs::create_dir_all(contents.join("MacOS"))?;
-  fs::create_dir_all(contents.join("Resources"))?;
-  let exe_path = contents.join("MacOS").join(&cfg.bin);
-  fs::write(&exe_path, exe)?;
-  tool::set_mode(&exe_path, 0o755)?;
-  fs::write(contents.join("Resources").join(format!("{}.icns", cfg.name)), icon)?;
-  fs::write(contents.join("PkgInfo"), "APPL????")?;
-  fs::write(contents.join("Info.plist"), plist)?;
-  for (lang, data) in strings {
-    let dir = contents.join("Resources").join(format!("{lang}.lproj"));
-    fs::create_dir_all(&dir)?;
-    fs::write(dir.join("InfoPlist.strings"), data)?;
-  }
-
-  if let Some(dir) = &cfg.macos.contents {
-    let from = bin.parent().unwrap_or(Path::new("")).join(dir);
-    add(&from, &contents).map_err(|e| wrap(&e, format!("macos.contents: {e}")))?;
+  for (path, data) in files {
+    let path = bundle.join("Contents").join(path);
+    fs::create_dir_all(path.parent().unwrap_or(&bundle))?;
+    fs::write(&path, &data)?;
+    if hfs::program(&data) {
+      tool::set_mode(&path, 0o755)?;
+    }
   }
 
   Ok(bundle)
 }
 
-/// Copies the files of the folder `from` into `to`, none over one there; a Mach-O is 0755, as the
-/// app's own binary.
-fn add(from: &Path, to: &Path) -> io::Result<()> {
-  for entry in fs::read_dir(from).map_err(at(from))? {
-    let (path, to) = {
-      let entry = entry?;
-      (entry.path(), to.join(entry.file_name()))
-    };
-
-    if path.is_dir() {
-      fs::create_dir_all(&to)?;
-      add(&path, &to)?;
-      continue;
-    }
-
-    if to.exists() {
-      return Err(bad(format!("{}: the bundle has its own", path.display())));
-    }
-
-    let data = tool::read(&path)?;
-    fs::write(&to, &data)?;
-    if minos(&data).is_ok() {
-      tool::set_mode(&to, 0o755)?;
+/// The files of the folder `dir`, at any depth, each by its path from `dir` under `to`. A link is
+/// refused: GitHub's artifacts and Windows keep none, so the bundle would differ by the host.
+fn tree(dir: &Path, to: &Path) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+  let mut out = vec![];
+  for entry in fs::read_dir(dir).map_err(at(dir))? {
+    let entry = entry?;
+    let (path, to, kind) = (entry.path(), to.join(entry.file_name()), entry.file_type()?);
+    match kind {
+      _ if kind.is_symlink() => return Err(bad(format!("{}: a link", path.display()))),
+      _ if kind.is_dir() => out.extend(tree(&path, &to)?),
+      _ => out.push((to, tool::read(&path)?)),
     }
   }
 
-  Ok(())
+  Ok(out)
 }
 
 /// The `.app` bundles inside `dir`, at any depth, an inner one before the one that holds it: a
@@ -812,6 +813,7 @@ en = {}
 
     fs::create_dir_all(dir.join("Resources")).unwrap();
     fs::write(dir.join("Resources/notes.txt"), "notes").unwrap();
+    fs::write(dir.join("Resources/run.sh"), "#!/bin/sh\n").unwrap();
     cfg.macos.contents = Some("Contents".into());
   }
 
@@ -836,6 +838,7 @@ en = {}
       use std::os::unix::fs::PermissionsExt;
       let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o111;
       assert_eq!(mode(outer.join("Contents/MacOS/input")), 0o111);
+      assert_eq!(mode(contents.join("Resources/run.sh")), 0o111);
       assert_eq!(mode(contents.join("Resources/notes.txt")), 0);
     }
 
@@ -843,6 +846,16 @@ en = {}
     fs::write(&own, "x").unwrap();
     let e = bundle(&cfg, &bin).unwrap_err().to_string();
     assert_eq!(e, format!("macos.contents: {}: the bundle has its own", own.display()));
+    // The bundle made before stays.
+    assert!(outer.join("Contents/B.app/Contents/MacOS/b").is_file());
+    #[cfg(unix)]
+    {
+      fs::remove_file(&own).unwrap();
+      std::os::unix::fs::symlink("Library", tmp.join("Contents/link")).unwrap();
+      let e = bundle(&cfg, &bin).unwrap_err().to_string();
+      assert_eq!(e, format!("macos.contents: {}: a link", tmp.join("Contents/link").display()));
+    }
+
     cfg.macos.contents = Some("none".into());
     let e = bundle(&cfg, &bin).unwrap_err().to_string();
     assert!(e.starts_with(&format!("macos.contents: {}: ", tmp.join("none").display())), "{e}");

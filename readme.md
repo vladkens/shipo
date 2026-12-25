@@ -173,7 +173,7 @@ shipo reads these from `[package]`, or from `[workspace.package]` for `version`,
 |---|---|---|---|
 | `accessory` | bool | `false` | a menu bar app, without a Dock icon |
 | `entitlements` | path | none | the entitlements plist to sign with; not the App Sandbox, as a sandboxed app can't update itself |
-| `contents` | path, from the binary's folder | none | a folder copied into the app's `Contents`, such as `Library/Input Methods/Hello Input.app`; each `.app` in it is signed before yours |
+| `contents` | path, from the binary's folder | none | a folder copied into the app's `Contents`, such as `Library/Input Methods/Hello Input.app`; each `.app` in it is signed before yours, anew and with no entitlements; no symlinks |
 | `plist` | table | none | Info.plist keys to add or override, like usage strings |
 | `localizations` | table | none | the app's languages besides English, by their `.lproj` names (`ru`, `pt-BR`, `zh-Hans`), each a table of `plist` strings translated; `de = {}` only lists a language |
 
