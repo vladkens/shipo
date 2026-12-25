@@ -86,6 +86,9 @@ pub struct Macos {
   pub accessory: bool,
   /// The entitlements' plist, from the manifest's folder.
   pub entitlements: Option<PathBuf>,
+  /// A folder of more of the bundle's `Contents`, from the binary's folder: each target's build
+  /// makes its own.
+  pub contents: Option<PathBuf>,
   /// Keys over the Info.plist's, usage strings among them: the app's own.
   pub plist: Table,
   /// The app's languages besides English, each with its Info.plist strings translated.
@@ -602,7 +605,7 @@ mod tests {
 
     let typo = app("", "[package.metadata.shipo.macos]\nplist.Anything = 1\nicon = \"x\"\n");
     let typo = error(&[("Cargo.toml", &typo)], "Cargo.toml");
-    let want = "unknown field `icon`, expected one of `accessory`, `entitlements`, `plist`, `localizations` in `macos`";
+    let want = "unknown field `icon`, expected one of `accessory`, `entitlements`, `contents`, `plist`, `localizations` in `macos`";
     assert_eq!(typo, format!("[package.metadata.shipo] {want}"));
 
     let typo = app("", "[package.metadata.shipo.windows]\ncopyright = \"x\"\nappid = \"x\"\n");

@@ -40,7 +40,7 @@ PARTS = {
   # The packer's commands, config, tools, feed and icons.
   "packer": (1400, ("src/cli/{main,config,tool,feed,image}.rs",)),
   # The .app bundle, its signing and the DMG with its HFS+ volume, written ourselves.
-  "packer/macos": (1300, ("src/cli/{macos,sign,dmg,hfs}.rs",)),
+  "packer/macos": (1400, ("src/cli/{macos,sign,dmg,hfs}.rs",)),
   # The setup and the exe's resources.
   "packer/windows": (600, ("src/cli/windows.rs",)),
   # The setup stub, which installs and uninstalls the app on Windows with its wizard, and its payload.
