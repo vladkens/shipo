@@ -1,3 +1,14 @@
+## v0.2.5 – 2026-12-26
+
+macOS apps that ship an input method or a helper app inside.
+
+### Features
+
+- Added `contents` to the macOS config: a folder beside your binary that goes into the app's `Contents`, such as an input method or a helper app, each `.app` in it signed before yours. (#27)
+- Added `--no-timestamp` to `shipo sign`, to sign a local build on a Mac offline. (#26)
+
+**Full Changelog**: https://github.com/vladkens/shipo/compare/v0.2.4...v0.2.5
+
 ## v0.2.4 – 2026-12-06
 
 Command-line tools signed with their entitlements.
