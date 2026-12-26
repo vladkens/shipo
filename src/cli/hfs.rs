@@ -139,8 +139,7 @@ fn off_unix(kind: &Kind) -> u16 {
 
 /// Whether a file of the first bytes `head` is a program: a Mach-O, thin or fat (32- or 64-bit
 /// offsets), or a script.
-#[cfg_attr(unix, allow(dead_code))]
-fn program(head: &[u8]) -> bool {
+pub fn program(head: &[u8]) -> bool {
   const MACHO: [[u8; 4]; 4] = [
     [0xCF, 0xFA, 0xED, 0xFE],
     [0xCE, 0xFA, 0xED, 0xFE],

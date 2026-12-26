@@ -218,16 +218,22 @@ pub fn rcodesign(tools: &Path) -> io::Result<PathBuf> {
 }
 
 /// Signs `bundle` by rcodesign with the hardened runtime and `entitlements`: `signed` by the
-/// Developer ID of [CERT] for notarization, else ad hoc. Gives who signed it.
+/// Developer ID of [CERT] for notarization, else ad hoc; the bundles `nested` in it first, with no
+/// entitlements. Gives who signed it.
 pub fn sign_elsewhere(
   cfg: &Config,
   bundle: &Path,
+  nested: &[PathBuf],
   signed: bool,
   entitlements: Option<&Path>,
 ) -> io::Result<String> {
   let rcodesign = rcodesign(&cfg.target.join("tools"))?;
   let tmp = Temp::new()?;
   let p12 = if signed { Some(developer_p12(&tmp)?) } else { None };
+
+  for app in nested {
+    rsign(&rcodesign, app, p12.as_ref(), &rcodesign_args(signed, None))?;
+  }
 
   rsign(&rcodesign, bundle, p12.as_ref(), &rcodesign_args(signed, entitlements))?;
   Ok(if signed { "Developer ID" } else { "ad hoc" }.into())
@@ -378,9 +384,9 @@ pub fn notary(cfg: &Config, dmg: &Path) -> io::Result<()> {
 pub(crate) mod tests {
   use super::*;
   #[cfg(unix)]
-  use crate::macos::bundle;
+  use crate::macos::tests::{test_app, with_contents};
   #[cfg(unix)]
-  use crate::macos::tests::test_app;
+  use crate::macos::{bundle, nested};
 
   #[test]
   fn identities() {
@@ -553,6 +559,36 @@ pub(crate) mod tests {
     assert!(out.contains("com.apple.security.device.audio-input"), "{out}");
   }
 
+  /// codesign takes `app` with the bundles in it, `inner`, each with the hardened runtime and
+  /// none of the app's entitlements.
+  #[cfg(unix)]
+  fn sealed(app: &Path, inner: &[PathBuf]) {
+    run(Command::new("codesign").args(["--verify", "--strict", "--deep"]).arg(app)).unwrap();
+    for path in inner {
+      let out = Command::new("codesign").args(["-dv", "--entitlements", "-"]).arg(path).output();
+      let out = out.unwrap();
+      let said = String::from_utf8_lossy(&[out.stderr, out.stdout].concat()).into_owned();
+      assert!(said.contains("(adhoc,runtime)"), "{said}");
+      assert!(!said.contains("audio-input"), "{said}");
+    }
+  }
+
+  /// Bundles in the bundle, signed by codesign before it.
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn signed_nested() {
+    let tmp = Temp::new().unwrap();
+    let mut cfg = test_app(&tmp);
+    let bin = tmp.join("hello");
+    fs::copy("/usr/bin/true", &bin).unwrap();
+    with_contents(&mut cfg, &bin, &fs::read(&bin).unwrap());
+    let app = bundle(&cfg, &bin).unwrap();
+    let inner = nested(&app).unwrap();
+    inner.iter().for_each(|b| codesign(b, &codesign_args("-", false, None)).unwrap());
+    codesign(&app, &codesign_args("-", false, Some(&tmp.join("hello.entitlements")))).unwrap();
+    sealed(&app, &inner);
+  }
+
   /// A self-signed certificate's `.p12`, base64, of the password `pw`, made in `dir`: in OpenSSL's
   /// default ciphers, else in 3DES and SHA-1, as `-legacy` makes it.
   #[cfg(unix)]
@@ -618,6 +654,23 @@ pub(crate) mod tests {
     let args = rcodesign_args(false, Some(&entitlements));
     rsign(&rcodesign, &app, None, &args).unwrap();
     check(&app);
+
+    // Bundles in the bundle: each with the hardened runtime, the entitlements the app's alone.
+    let mut holder = test_app(&tmp);
+    holder.target = exe.ancestors().nth(3).unwrap().into();
+    let copy = tmp.join("hello");
+    fs::copy(&bin, &copy).unwrap();
+    with_contents(&mut holder, &copy, &fs::read(&bin).unwrap());
+    holder.name = "Holder".into();
+    let app = bundle(&holder, &copy).unwrap();
+    let inner = nested(&app).unwrap();
+    assert_eq!(inner.len(), 2);
+    sign_elsewhere(&holder, &app, &inner, false, Some(&entitlements)).unwrap();
+    if cfg!(target_os = "macos") {
+      sealed(&app, &inner);
+    }
+
+    fs::remove_dir_all(&app).unwrap();
 
     let app = bundle(&cfg, &bin).unwrap();
     let id = certificate(&tmp, &p12(&tmp, "pw", true), "pw").unwrap();
